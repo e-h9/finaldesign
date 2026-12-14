@@ -8,4 +8,5 @@ models/*.json
 models/*.csv
 !models/.gitkeep
 *.log
+.workbuddy/
 

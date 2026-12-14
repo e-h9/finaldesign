@@ -1,4 +1,10 @@
-"""K-means 无监督聚类探索和异常候选分析。"""
+"""K-means 聚类：既为分类生成聚类特征，也提供无监督探索分析。
+
+- fit_cluster_feature / attach_cluster_feature：为训练与预测生成第 31 个特征
+  cluster_label（串联管线的第一阶段）。
+- run_kmeans_exploration：对全量数据做轮廓系数、簇构成和异常候选分析，
+  仅用于网页可视化，不参与分类。
+"""
 
 from __future__ import annotations
 
