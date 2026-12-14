@@ -8,7 +8,15 @@ from collections.abc import Mapping
 import joblib
 import pandas as pd
 
-from .config import LABEL_NAMES, METADATA_PATH, MODEL_FILES
+from .clustering import attach_cluster_feature
+from .config import (
+    CLUSTER_FILE,
+    CLUSTER_FEATURE,
+    CLUSTER_SCALER_FILE,
+    LABEL_NAMES,
+    METADATA_PATH,
+    MODEL_FILES,
+)
 
 
 def load_metadata() -> dict:
@@ -43,13 +51,27 @@ def _to_feature_frame(sample, feature_columns: list[str]) -> pd.DataFrame:
 
 
 def predict_dataframe(sample, model_name: str) -> pd.DataFrame:
-    """按训练时的特征顺序返回每行的预测类别和概率。"""
+    """补上聚类特征后，按训练时的特征顺序返回每行的预测类别和概率。
+
+    用户只需提供 30 个原始特征；第 31 个聚类特征由训练时保存的
+    K-means 聚类器自动计算，避免要求用户手工填写簇号。
+    """
 
     metadata = load_metadata()
     columns = metadata["feature_columns"]
-    frame = _to_feature_frame(sample, columns)
-    model = load_model(model_name)
+    cluster_feature = metadata.get("cluster_feature", CLUSTER_FEATURE)
+    # 输入校验只针对原始特征，聚类特征由代码生成。
+    base_columns = [column for column in columns if column != cluster_feature]
+    base_frame = _to_feature_frame(sample, base_columns)
 
+    if not CLUSTER_FILE.exists() or not CLUSTER_SCALER_FILE.exists():
+        raise FileNotFoundError("聚类器文件不存在，请先运行 `python -m src.train`")
+    cluster_scaler = joblib.load(CLUSTER_SCALER_FILE)
+    cluster_model = joblib.load(CLUSTER_FILE)
+    frame = attach_cluster_feature(base_frame, cluster_scaler, cluster_model)
+    frame = frame[columns]
+
+    model = load_model(model_name)
     predictions = model.predict(frame).astype(int)
     probabilities = model.predict_proba(frame)
     class_to_index = {int(label): index for index, label in enumerate(model.classes_)}

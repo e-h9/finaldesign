@@ -10,7 +10,11 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from .clustering import attach_cluster_feature, fit_cluster_feature
 from .config import (
+    CLUSTER_FILE,
+    CLUSTER_FEATURE,
+    CLUSTER_SCALER_FILE,
     LABEL_NAMES,
     METADATA_PATH,
     METRICS_PATH,
@@ -49,25 +53,41 @@ def build_models(random_state: int = RANDOM_STATE) -> dict[str, object]:
 
 
 def train_models(frame):
-    """训练模型并返回模型、测试集和评估结果。"""
+    """两阶段训练：先拟合聚类器生成第 31 个特征，再训练两个分类器。
+
+    K-means 只在训练集上 fit；测试集只用 transform 贴簇号，避免数据泄漏。
+    """
 
     X_train, X_test, y_train, y_test = split_dataset(frame)
+
+    cluster_scaler, cluster_model = fit_cluster_feature(X_train)
+    X_train = attach_cluster_feature(X_train, cluster_scaler, cluster_model)
+    X_test = attach_cluster_feature(X_test, cluster_scaler, cluster_model)
+
     models = build_models()
     for model in models.values():
         model.fit(X_train, y_train)
     metrics = evaluate_models(models, X_test, y_test)
-    return models, metrics, X_test, y_test
+    return models, metrics, cluster_scaler, cluster_model, X_test, y_test
 
 
-def save_models(models: dict[str, object], columns: list[str]) -> None:
-    """保存模型、特征顺序和标签说明。"""
+def save_models(
+    models: dict[str, object],
+    columns: list[str],
+    cluster_scaler,
+    cluster_model,
+) -> None:
+    """保存分类器、聚类器、特征顺序和标签说明。"""
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     for name, model in models.items():
         joblib.dump(model, MODEL_FILES[name])
+    joblib.dump(cluster_scaler, CLUSTER_SCALER_FILE)
+    joblib.dump(cluster_model, CLUSTER_FILE)
 
     metadata = {
         "feature_columns": columns,
+        "cluster_feature": CLUSTER_FEATURE,
         "target_column": "diagnosis",
         "label_names": {str(key): value for key, value in LABEL_NAMES.items()},
     }
@@ -78,11 +98,13 @@ def save_models(models: dict[str, object], columns: list[str]) -> None:
 
 def main() -> None:
     frame = load_dataset()
-    models, metrics, _, _ = train_models(frame)
-    save_models(models, feature_columns(frame))
+    models, metrics, cluster_scaler, cluster_model, _, _ = train_models(frame)
+    columns = [*feature_columns(frame), CLUSTER_FEATURE]
+    save_models(models, columns, cluster_scaler, cluster_model)
     metrics.to_csv(METRICS_PATH, encoding="utf-8-sig")
 
     print("模型训练完成")
+    print(f"分类特征数: {len(columns)}（30 原始特征 + 1 聚类特征 {CLUSTER_FEATURE}）")
     print(metrics.round(4).to_string())
     print(f"模型文件已保存到: {MODELS_DIR}")
 

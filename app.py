@@ -30,7 +30,10 @@ def get_clustering_result(frame: pd.DataFrame):
 
 def show_clustering_tab(frame: pd.DataFrame) -> None:
     st.subheader("K-means 无监督探索")
-    st.caption("聚类只使用 30 个标准化特征，diagnosis 仅用于聚类完成后的统计分析。")
+    st.caption(
+        "聚类只使用 30 个标准化特征，diagnosis 不参与拟合。本页对全量数据做探索分析；"
+        "真正进入分类模型的第 31 个聚类特征，由训练阶段仅在训练集上拟合的 K-means 生成。"
+    )
 
     result = get_clustering_result(frame)
     best_k, best_score = max(result.silhouette_by_k.items(), key=lambda item: item[1])
@@ -129,7 +132,10 @@ def show_evaluation_tab() -> None:
 
 def main() -> None:
     st.title("乳腺肿瘤预测系统")
-    st.write("K-means 用于无监督聚类探索，逻辑回归和随机森林用于最终分类。")
+    st.write(
+        "两阶段管线：先用 K-means 生成聚类特征，再把它和原始特征一起送入"
+        "逻辑回归与随机森林做良恶性分类。"
+    )
 
     if not DATA_PATH.exists():
         st.error("找不到数据集，请先运行 `python -m src.data --export`。")

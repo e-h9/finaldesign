@@ -16,6 +16,11 @@ MODEL_FILES = {
     "logistic_regression": MODELS_DIR / "logistic_regression.joblib",
     "random_forest": MODELS_DIR / "random_forest.joblib",
 }
+# K-means 聚类器及其标准化器：训练时只在训练集拟合，预测时复用。
+CLUSTER_FILE = MODELS_DIR / "kmeans.joblib"
+CLUSTER_SCALER_FILE = MODELS_DIR / "kmeans_scaler.joblib"
+CLUSTER_FEATURE = "cluster_label"  # 拼接进分类模型的第 31 个特征
+N_CLUSTERS = 2
 METRICS_PATH = MODELS_DIR / "metrics.csv"
 METADATA_PATH = MODELS_DIR / "metadata.json"
 

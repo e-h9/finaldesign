@@ -11,7 +11,7 @@ from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
-from .config import RANDOM_STATE, TARGET_COLUMN
+from .config import CLUSTER_FEATURE, N_CLUSTERS, RANDOM_STATE, TARGET_COLUMN
 from .data import feature_columns, prepare_features_target
 
 
@@ -26,6 +26,38 @@ class ClusteringResult:
     silhouette_by_k: dict[int, float]
     cluster_summary: pd.DataFrame
     outliers: pd.DataFrame
+
+
+def fit_cluster_feature(
+    X_train: pd.DataFrame,
+    n_clusters: int = N_CLUSTERS,
+    random_state: int = RANDOM_STATE,
+) -> tuple[StandardScaler, KMeans]:
+    """只在训练集上拟合标准化器和 K-means，返回供训练/预测共用的对象。
+
+    测试集和新样本必须复用这两个对象做 transform，不能重新 fit，
+    否则会造成数据泄漏并且聚类编号不一致。
+    """
+
+    scaler = StandardScaler()
+    scaled = scaler.fit_transform(X_train)
+    model = KMeans(n_clusters=n_clusters, random_state=random_state, n_init=20)
+    model.fit(scaled)
+    return scaler, model
+
+
+def attach_cluster_feature(
+    X: pd.DataFrame,
+    scaler: StandardScaler,
+    model: KMeans,
+) -> pd.DataFrame:
+    """用已拟合的聚类器给任意数据追加一列聚类标签。"""
+
+    scaled = scaler.transform(X)
+    labels = model.predict(scaled)
+    augmented = X.copy()
+    augmented[CLUSTER_FEATURE] = labels
+    return augmented
 
 
 def _silhouette_scores(
