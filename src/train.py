@@ -22,11 +22,12 @@ from .config import (
     METADATA_PATH,
     METRICS_PATH,
     MODEL_FILES,
+    PREDICTIONS_PATH,
     MODELS_DIR,
     RANDOM_STATE,
 )
 from .data import feature_columns, load_dataset, split_dataset
-from .evaluate import evaluate_models
+from .evaluate import evaluate_models, prediction_table
 
 
 def build_models(random_state: int = RANDOM_STATE) -> dict[str, object]:
@@ -101,15 +102,19 @@ def save_models(
 
 def main() -> None:
     frame = load_dataset()
-    models, metrics, cluster_scaler, cluster_model, _, _ = train_models(frame)
+    models, metrics, cluster_scaler, cluster_model, X_test, y_test = train_models(frame)
     columns = [*feature_columns(frame), CLUSTER_FEATURE]
     save_models(models, columns, cluster_scaler, cluster_model)
     metrics.to_csv(METRICS_PATH, encoding="utf-8-sig")
+    prediction_table(models, X_test, y_test).to_csv(
+        PREDICTIONS_PATH, encoding="utf-8-sig", index=False
+    )
 
     print("模型训练完成")
     print(f"分类特征数: {len(columns)}（30 原始特征 + 1 聚类特征 {CLUSTER_FEATURE}）")
     print(metrics.round(4).to_string())
     print(f"模型文件已保存到: {MODELS_DIR}")
+    print(f"测试集预测明细已保存到: {PREDICTIONS_PATH}")
 
 
 if __name__ == "__main__":

@@ -2,13 +2,39 @@
 
 from __future__ import annotations
 
+import altair as alt
 import pandas as pd
 import streamlit as st
+from sklearn.metrics import roc_curve
 
 from src.clustering import run_kmeans_exploration
-from src.config import DATA_PATH, LABEL_NAMES, METRICS_PATH, TARGET_COLUMN
+from src.config import (
+    DATA_PATH,
+    LABEL_NAMES,
+    METRICS_PATH,
+    PREDICTIONS_PATH,
+    TARGET_COLUMN,
+)
 from src.data import feature_columns, load_dataset
 from src.predict import predict_dataframe
+
+# 两模型在全部对比图中的固定配色：逻辑回归蓝、随机森林青。
+MODEL_COLORS = {
+    "逻辑回归": "#2E86AB",
+    "随机森林": "#17A398",
+}
+MODEL_LABELS = {
+    "logistic_regression": "逻辑回归",
+    "random_forest": "随机森林",
+}
+METRIC_LABELS = {
+    "accuracy": "准确率",
+    "precision": "精确率",
+    "recall": "召回率",
+    "specificity": "特异度",
+    "f1": "F1",
+    "roc_auc": "AUC",
+}
 
 
 st.set_page_config(
@@ -119,6 +145,122 @@ def show_prediction_tab(frame: pd.DataFrame) -> None:
                 )
 
 
+def _color_scale():
+    """按模型中文名映射到固定配色，保证三张图颜色一致。"""
+
+    return alt.Scale(
+        domain=list(MODEL_COLORS),
+        range=list(MODEL_COLORS.values()),
+    )
+
+
+def build_roc_chart(predictions: pd.DataFrame) -> alt.LayerChart:
+    """同一坐标系画两个模型的 ROC 曲线，并附带对角参考线。"""
+
+    curves = []
+    for name, label in MODEL_LABELS.items():
+        probability = predictions[f"{name}_probability"]
+        fpr, tpr, _ = roc_curve(predictions["y_true"], probability)
+        frame = pd.DataFrame(
+            {
+                "假阳性率": fpr,
+                "真阳性率": tpr,
+                "模型": label,
+            }
+        )
+        curves.append(frame)
+    roc_frame = pd.concat(curves, ignore_index=True)
+
+    lines = (
+        alt.Chart(roc_frame)
+        .mark_line(strokeWidth=2.5)
+        .encode(
+            x=alt.X("假阳性率:Q", scale=alt.Scale(domain=[0, 1]), title="假阳性率 FPR"),
+            y=alt.Y("真阳性率:Q", scale=alt.Scale(domain=[0, 1]), title="真阳性率 TPR"),
+            color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
+            tooltip=[
+                alt.Tooltip("模型:N"),
+                alt.Tooltip("假阳性率:Q", format=".3f"),
+                alt.Tooltip("真阳性率:Q", format=".3f"),
+            ],
+        )
+    )
+    diagonal = (
+        alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]}))
+        .mark_line(strokeDash=[5, 4], color="#9AA0A6")
+        .encode(x=alt.X("x:Q"), y=alt.Y("y:Q"))
+    )
+    return (diagonal + lines).properties(
+        title="ROC 曲线对比（越靠左上越好）", width="container", height=340
+    )
+
+
+def build_metric_bar_chart(metrics: pd.DataFrame) -> alt.Chart:
+    """六项指标分组柱状图，逐项对比两个模型。"""
+
+    plot_metrics = list(METRIC_LABELS)
+    long = (
+        metrics.reset_index()
+        .melt(id_vars="model", value_vars=plot_metrics, var_name="指标", value_name="得分")
+        .assign(
+            指标=lambda frame: frame["指标"].map(METRIC_LABELS),
+            模型=lambda frame: frame["model"].map(MODEL_LABELS),
+        )
+    )
+    order = list(METRIC_LABELS.values())
+    return (
+        alt.Chart(long)
+        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+        .encode(
+            x=alt.X("指标:N", sort=order, title=None),
+            y=alt.Y("得分:Q", scale=alt.Scale(domain=[0, 1]), title="得分"),
+            xOffset="模型:N",
+            color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
+            tooltip=[
+                alt.Tooltip("模型:N"),
+                alt.Tooltip("指标:N"),
+                alt.Tooltip("得分:Q", format=".3f"),
+            ],
+        )
+        .properties(title="六项指标逐项对比", width="container", height=340)
+    )
+
+
+def build_confusion_chart(row: pd.Series, title: str) -> alt.LayerChart:
+    """单个模型的混淆矩阵热力图，含格内数值标注。"""
+
+    cells = pd.DataFrame(
+        {
+            "真实": ["良性", "良性", "恶性", "恶性"],
+            "预测": ["良性", "恶性", "良性", "恶性"],
+            "数量": [
+                int(row["true_negative"]),
+                int(row["false_positive"]),
+                int(row["false_negative"]),
+                int(row["true_positive"]),
+            ],
+        }
+    )
+    base = alt.Chart(cells).encode(
+        x=alt.X("预测:N", sort=["良性", "恶性"], title="预测类别"),
+        y=alt.Y("真实:N", sort=["恶性", "良性"], title="真实类别"),
+    )
+    heat = base.mark_rect(stroke="white", strokeWidth=2).encode(
+        color=alt.Color(
+            "数量:Q",
+            scale=alt.Scale(scheme="blues", domain=[0, 80]),
+            title="样本数",
+        )
+    )
+    labels = base.mark_text(fontSize=18, fontWeight="bold").encode(
+        text=alt.Text("数量:Q"),
+        color=alt.condition(
+            alt.datum.数量 > 40, alt.value("white"), alt.value("#222222")
+        ),
+    )
+    return (heat + labels).properties(title=title, width=260, height=220)
+
+
 def show_evaluation_tab() -> None:
     st.subheader("分类模型评估")
     if not METRICS_PATH.exists():
@@ -128,6 +270,37 @@ def show_evaluation_tab() -> None:
     metrics = pd.read_csv(METRICS_PATH, index_col="model")
     st.dataframe(metrics.style.format(precision=3), use_container_width=True)
     st.caption("recall 表示恶性样本召回率，specificity 表示良性样本特异度。")
+
+    st.markdown("#### ROC 曲线")
+    if PREDICTIONS_PATH.exists():
+        predictions = pd.read_csv(PREDICTIONS_PATH)
+        st.altair_chart(build_roc_chart(predictions), use_container_width=True)
+        auc_text = "，".join(
+            f"{MODEL_LABELS[name]} AUC={metrics.loc[name, 'roc_auc']:.4f}"
+            for name in MODEL_LABELS
+            if name in metrics.index
+        )
+        st.caption(f"{auc_text}。曲线越靠左上角，整体区分能力越强。")
+    else:
+        st.info("尚未找到逐样本预测数据，请重新运行 `python -m src.train`。")
+
+    st.markdown("#### 指标对比")
+    st.altair_chart(build_metric_bar_chart(metrics), use_container_width=True)
+
+    st.markdown("#### 混淆矩阵")
+    st.caption("关注右下角漏诊（真实恶性却预测良性）与右上角误诊（真实良性却预测恶性）。")
+    if all(name in metrics.index for name in MODEL_LABELS):
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.altair_chart(
+                build_confusion_chart(metrics.loc["logistic_regression"], "逻辑回归"),
+                use_container_width=True,
+            )
+        with col_b:
+            st.altair_chart(
+                build_confusion_chart(metrics.loc["random_forest"], "随机森林"),
+                use_container_width=True,
+            )
 
 
 def main() -> None:

@@ -22,6 +22,8 @@ CLUSTER_SCALER_FILE = MODELS_DIR / "kmeans_scaler.joblib"
 CLUSTER_FEATURE = "cluster_label"  # 拼接进分类模型的第 31 个特征
 N_CLUSTERS = 2
 METRICS_PATH = MODELS_DIR / "metrics.csv"
+# 测试集逐样本的真实标签与两模型预测概率，供 ROC 曲线等图表使用。
+PREDICTIONS_PATH = MODELS_DIR / "predictions.csv"
 METADATA_PATH = MODELS_DIR / "metadata.json"
 
 LABEL_NAMES = {

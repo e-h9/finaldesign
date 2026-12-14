@@ -44,3 +44,16 @@ def evaluate_models(models: Mapping[str, object], X_test, y_test) -> pd.DataFram
         rows.append({"model": name, **evaluate_classifier(model, X_test, y_test)})
     return pd.DataFrame(rows).set_index("model")
 
+
+def prediction_table(models: Mapping[str, object], X_test, y_test) -> pd.DataFrame:
+    """返回测试集逐样本的真实标签、各模型恶性概率与预测类别。
+
+    供评估页绘制 ROC 曲线使用；概率列命名与模型名一致，便于前端扩展。
+    """
+
+    frame = pd.DataFrame({"y_true": y_test.to_numpy()})
+    for name, model in models.items():
+        frame[f"{name}_probability"] = model.predict_proba(X_test)[:, 1]
+        frame[f"{name}_prediction"] = model.predict(X_test).astype(int)
+    return frame
+
