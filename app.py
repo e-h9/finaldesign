@@ -263,8 +263,8 @@ def build_roc_chart(predictions: pd.DataFrame, metrics: pd.DataFrame) -> alt.Lay
     )
 
 
-def build_metric_bar_chart(metrics: pd.DataFrame) -> alt.Chart:
-    """六项指标分组柱状图，逐项对比两个模型。"""
+def build_metric_dot_chart(metrics: pd.DataFrame) -> alt.LayerChart:
+    """六项指标分组点图：纵轴从 0.92 起放大差距，点不受基线限制故不会消失。"""
 
     plot_metrics = list(METRIC_LABELS)
     long = (
@@ -276,33 +276,31 @@ def build_metric_bar_chart(metrics: pd.DataFrame) -> alt.Chart:
         )
     )
     order = list(METRIC_LABELS.values())
-    bars = (
-        alt.Chart(long)
-        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-        .encode(
-            x=alt.X(
-                "指标:N",
-                sort=order,
-                title=None,
-                axis=alt.Axis(labelAngle=0, labelFontSize=12),
-            ),
-            # 各指标都在 0.92 以上，从 0 起画会让柱子几乎一样高；
-            # 纵轴改从 0.92 起放大差距，便于看清两模型谁高谁低。
-            y=alt.Y("得分:Q", scale=alt.Scale(domain=[0.92, 1.005]), title="得分"),
-            xOffset="模型:N",
-            color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
-            tooltip=[
-                alt.Tooltip("模型:N"),
-                alt.Tooltip("指标:N"),
-                alt.Tooltip("得分:Q", format=".4f"),
-            ],
-        )
+    # 用点代替柱状图：柱状图必须从 0 起画，抬高纵轴起点会把柱身裁掉、只剩数值标签；
+    # 点图不受基线约束，纵轴可安全从 0.92 起放大差距。
+    base = alt.Chart(long).encode(
+        x=alt.X(
+            "指标:N",
+            sort=order,
+            title=None,
+            axis=alt.Axis(labelAngle=0, labelFontSize=12),
+        ),
+        y=alt.Y("得分:Q", scale=alt.Scale(domain=[0.92, 1.005]), title="得分"),
+        xOffset="模型:N",
+        color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
     )
-    # 柱顶标注具体数值。
-    value_labels = bars.mark_text(
-        align="center", dy=-6, fontSize=10, fontWeight="bold"
+    points = base.mark_circle(filled=True, size=110).encode(
+        tooltip=[
+            alt.Tooltip("模型:N"),
+            alt.Tooltip("指标:N"),
+            alt.Tooltip("得分:Q", format=".4f"),
+        ]
+    )
+    # 点上方标注具体数值。
+    value_labels = base.mark_text(
+        align="center", dy=-12, fontSize=11, fontWeight="bold"
     ).encode(text=alt.Text("得分:Q", format=".3f"))
-    return (bars + value_labels).properties(
+    return (points + value_labels).properties(
         title="六项指标逐项对比（纵轴从 0.92 起，放大差距）",
         width="container",
         height=360,
@@ -325,14 +323,33 @@ def build_confusion_chart(row: pd.Series, title: str) -> alt.LayerChart:
         }
     )
     base = alt.Chart(cells).encode(
-        x=alt.X("预测:N", sort=["良性", "恶性"], title="预测类别"),
-        y=alt.Y("真实:N", sort=["恶性", "良性"], title="真实类别"),
+        x=alt.X(
+            "预测:N",
+            sort=["良性", "恶性"],
+            title="预测类别",
+            axis=alt.Axis(labelAngle=0, labelFontSize=12, titleFontSize=12),
+        ),
+        y=alt.Y(
+            "真实:N",
+            sort=["恶性", "良性"],
+            title="真实类别",
+            axis=alt.Axis(
+                labelAngle=0,
+                labelFontSize=12,
+                titleFontSize=12,
+                titleAngle=0,
+                titleAlign="left",
+                titleY=-18,
+                titleX=-48,
+            ),
+        ),
     )
     heat = base.mark_rect(stroke="white", strokeWidth=2).encode(
         color=alt.Color(
             "数量:Q",
             scale=alt.Scale(scheme="blues", domain=[0, 80]),
             title="样本数",
+            legend=alt.Legend(titleOrient="top", orient="right", titleFontSize=12),
         )
     )
     labels = base.mark_text(fontSize=18, fontWeight="bold").encode(
@@ -363,8 +380,8 @@ def show_evaluation_tab() -> None:
         st.info("尚未找到逐样本预测数据，请重新运行 `python -m src.train`。")
 
     st.markdown("#### 六项指标逐项对比")
-    st.caption("各指标得分都在 0.92 以上，纵轴从 0.92 起放大了差距，柱高差异被视觉放大，具体数值请看柱顶标签。")
-    st.altair_chart(build_metric_bar_chart(metrics), use_container_width=True)
+    st.caption("各指标得分都在 0.92 以上，纵轴从 0.92 起放大差距；每个点代表一个模型的得分，两模型横向错开排列，具体数值见点旁标签。")
+    st.altair_chart(build_metric_dot_chart(metrics), use_container_width=True)
 
     st.markdown("#### 指标明细表")
     st.dataframe(metrics.style.format(precision=3), use_container_width=True)
