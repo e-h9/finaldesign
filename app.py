@@ -154,44 +154,69 @@ def _color_scale():
     )
 
 
-def build_roc_chart(predictions: pd.DataFrame) -> alt.LayerChart:
-    """同一坐标系画两个模型的 ROC 曲线，并附带对角参考线。"""
+def build_roc_chart(predictions: pd.DataFrame, metrics: pd.DataFrame) -> alt.LayerChart:
+    """同一坐标系突出对比两个模型的 ROC 曲线。
+
+    曲线加粗、填充曲线下面积（即 AUC 的直观含义），并在图内直接标注各模型 AUC。
+    """
 
     curves = []
     for name, label in MODEL_LABELS.items():
         probability = predictions[f"{name}_probability"]
         fpr, tpr, _ = roc_curve(predictions["y_true"], probability)
-        frame = pd.DataFrame(
-            {
-                "假阳性率": fpr,
-                "真阳性率": tpr,
-                "模型": label,
-            }
+        curves.append(
+            pd.DataFrame({"假阳性率": fpr, "真阳性率": tpr, "模型": label})
         )
-        curves.append(frame)
     roc_frame = pd.concat(curves, ignore_index=True)
 
-    lines = (
-        alt.Chart(roc_frame)
-        .mark_line(strokeWidth=2.5)
-        .encode(
-            x=alt.X("假阳性率:Q", scale=alt.Scale(domain=[0, 1]), title="假阳性率 FPR"),
-            y=alt.Y("真阳性率:Q", scale=alt.Scale(domain=[0, 1]), title="真阳性率 TPR"),
-            color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
-            tooltip=[
-                alt.Tooltip("模型:N"),
-                alt.Tooltip("假阳性率:Q", format=".3f"),
-                alt.Tooltip("真阳性率:Q", format=".3f"),
-            ],
-        )
+    base = alt.Chart(roc_frame).encode(
+        x=alt.X("假阳性率:Q", scale=alt.Scale(domain=[0, 1]), title="假阳性率 FPR"),
+        y=alt.Y("真阳性率:Q", scale=alt.Scale(domain=[0, 1]), title="真阳性率 TPR"),
+        color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
     )
+
+    # 填充曲线下面积：面积越大即 AUC 越高，比单独一条线更直观。
+    areas = base.mark_area(opacity=0.14)
+    lines = base.mark_line(strokeWidth=3.5).encode(
+        tooltip=[
+            alt.Tooltip("模型:N"),
+            alt.Tooltip("假阳性率:Q", format=".3f"),
+            alt.Tooltip("真阳性率:Q", format=".3f"),
+        ]
+    )
+
     diagonal = (
         alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]}))
         .mark_line(strokeDash=[5, 4], color="#9AA0A6")
         .encode(x=alt.X("x:Q"), y=alt.Y("y:Q"))
     )
-    return (diagonal + lines).properties(
-        title="ROC 曲线对比（越靠左上越好）", width="container", height=340
+
+    # 图内右下空白处标注各模型 AUC，颜色与曲线对应。
+    auc_rows = [
+        {
+            "x": 0.60,
+            "y": 0.34 - index * 0.11,
+            "模型": MODEL_LABELS[name],
+            "文本": f"{MODEL_LABELS[name]}  AUC = {metrics.loc[name, 'roc_auc']:.4f}",
+        }
+        for index, name in enumerate(MODEL_LABELS)
+        if name in metrics.index
+    ]
+    auc_labels = (
+        alt.Chart(pd.DataFrame(auc_rows))
+        .mark_text(align="left", dx=6, fontSize=13, fontWeight="bold")
+        .encode(
+            x=alt.X("x:Q"),
+            y=alt.Y("y:Q"),
+            text=alt.Text("文本:N"),
+            color=alt.Color("模型:N", scale=_color_scale(), legend=None),
+        )
+    )
+
+    return (diagonal + areas + lines + auc_labels).properties(
+        title="两模型 ROC 曲线对比（越靠左上越好，阴影为曲线下面积）",
+        width="container",
+        height=430,
     )
 
 
@@ -208,21 +233,27 @@ def build_metric_bar_chart(metrics: pd.DataFrame) -> alt.Chart:
         )
     )
     order = list(METRIC_LABELS.values())
-    return (
+    bars = (
         alt.Chart(long)
         .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
         .encode(
             x=alt.X("指标:N", sort=order, title=None),
-            y=alt.Y("得分:Q", scale=alt.Scale(domain=[0, 1]), title="得分"),
+            y=alt.Y("得分:Q", scale=alt.Scale(domain=[0, 1.12]), title="得分"),
             xOffset="模型:N",
             color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
             tooltip=[
                 alt.Tooltip("模型:N"),
                 alt.Tooltip("指标:N"),
-                alt.Tooltip("得分:Q", format=".3f"),
+                alt.Tooltip("得分:Q", format=".4f"),
             ],
         )
-        .properties(title="六项指标逐项对比", width="container", height=340)
+    )
+    # 柱顶标注具体数值，留出 0~1.12 的空间避免文字被裁切。
+    value_labels = bars.mark_text(
+        align="center", dy=-6, fontSize=10, fontWeight="bold"
+    ).encode(text=alt.Text("得分:Q", format=".3f"))
+    return (bars + value_labels).properties(
+        title="六项指标逐项对比", width="container", height=360
     )
 
 
@@ -268,24 +299,23 @@ def show_evaluation_tab() -> None:
         return
 
     metrics = pd.read_csv(METRICS_PATH, index_col="model")
-    st.dataframe(metrics.style.format(precision=3), use_container_width=True)
-    st.caption("recall 表示恶性样本召回率，specificity 表示良性样本特异度。")
 
-    st.markdown("#### ROC 曲线")
+    st.markdown("#### ★ 两模型 ROC 曲线对比（核心）")
+    st.caption("两个模型画在同一张图里：曲线越靠左上角越好，阴影面积即 AUC。")
     if PREDICTIONS_PATH.exists():
         predictions = pd.read_csv(PREDICTIONS_PATH)
-        st.altair_chart(build_roc_chart(predictions), use_container_width=True)
-        auc_text = "，".join(
-            f"{MODEL_LABELS[name]} AUC={metrics.loc[name, 'roc_auc']:.4f}"
-            for name in MODEL_LABELS
-            if name in metrics.index
+        st.altair_chart(
+            build_roc_chart(predictions, metrics), use_container_width=True
         )
-        st.caption(f"{auc_text}。曲线越靠左上角，整体区分能力越强。")
     else:
         st.info("尚未找到逐样本预测数据，请重新运行 `python -m src.train`。")
 
-    st.markdown("#### 指标对比")
+    st.markdown("#### 六项指标逐项对比")
     st.altair_chart(build_metric_bar_chart(metrics), use_container_width=True)
+
+    st.markdown("#### 指标明细表")
+    st.dataframe(metrics.style.format(precision=3), use_container_width=True)
+    st.caption("recall 表示恶性样本召回率，specificity 表示良性样本特异度。")
 
     st.markdown("#### 混淆矩阵")
     st.caption("关注右下角漏诊（真实恶性却预测良性）与右上角误诊（真实良性却预测恶性）。")
