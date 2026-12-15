@@ -54,11 +54,43 @@ def get_clustering_result(frame: pd.DataFrame):
     return run_kmeans_exploration(frame)
 
 
+def build_silhouette_chart(silhouette_by_k: dict[int, float]) -> alt.Chart:
+    """k 值探索柱状图；横轴为离散的 k，标签强制横排。"""
+
+    frame = pd.DataFrame(
+        {
+            "k": [str(k) for k in silhouette_by_k],
+            "轮廓系数": list(silhouette_by_k.values()),
+        }
+    )
+    order = [str(k) for k in silhouette_by_k]
+    return (
+        alt.Chart(frame)
+        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+        .encode(
+            x=alt.X(
+                "k:N",
+                sort=order,
+                title="聚类数 k",
+                axis=alt.Axis(labelAngle=0, labelFontSize=12),
+            ),
+            y=alt.Y("轮廓系数:Q", title="轮廓系数"),
+            tooltip=[
+                alt.Tooltip("k:N", title="聚类数 k"),
+                alt.Tooltip("轮廓系数:Q", format=".3f"),
+            ],
+        )
+        .properties(height=240)
+    )
+
+
 def show_clustering_tab(frame: pd.DataFrame) -> None:
     st.subheader("K-means 无监督探索")
     st.caption(
-        "聚类只使用 30 个标准化特征，diagnosis 不参与拟合。本页对全量数据做探索分析；"
-        "真正进入分类模型的第 31 个聚类特征，由训练阶段仅在训练集上拟合的 K-means 生成。"
+        "一句话读懂本页：K-means 不看诊断答案，只按细胞核特征的相似度自动分组；"
+        "分完后再把答案拿出来核对，看这些分组和良恶性对不对得上。"
+        "本页是数据探索展示；真正进入分类模型的第 31 个聚类特征，"
+        "由训练阶段仅在训练集上拟合的 K-means 生成。"
     )
 
     result = get_clustering_result(frame)
@@ -67,26 +99,37 @@ def show_clustering_tab(frame: pd.DataFrame) -> None:
     metric_a.metric("主聚类簇数", "2")
     metric_b.metric("最佳轮廓系数对应 k", str(best_k))
     metric_c.metric("对应轮廓系数", f"{best_score:.3f}")
+    st.caption(
+        f"这三个数字的意思：程序最终把样本分成 2 堆；"
+        f"它试过分成 2~6 堆，其中分 {best_k} 堆时得分最高（{best_score:.3f}），所以主分析采用 2 堆。"
+    )
 
-    st.markdown("**k 值探索**")
-    silhouette_frame = pd.DataFrame(
-        {
-            "k": list(result.silhouette_by_k),
-            "silhouette_score": list(result.silhouette_by_k.values()),
-        }
-    ).set_index("k")
-    st.bar_chart(silhouette_frame)
+    st.markdown("**k 值探索 —— 分成几堆最合适**")
+    st.altair_chart(build_silhouette_chart(result.silhouette_by_k), use_container_width=True)
+    st.caption(
+        "横轴是「分成几堆」，纵轴是评分（轮廓系数）。柱子越高，说明这种分法越合理："
+        "同一堆内部越紧密、不同堆之间越分明。这里 k=2 明显最高，且分得越多越乱。"
+    )
 
-    st.markdown("**两个聚类簇的标签构成**")
+    st.markdown("**两个聚类簇的标签构成 —— 算法分的堆 vs 真实答案**")
     summary = result.cluster_summary.copy()
     summary["malignant_rate"] = summary["malignant_rate"].map(lambda value: f"{value:.1%}")
     summary["mean_center_distance"] = summary["mean_center_distance"].map(
         lambda value: f"{value:.2f}"
     )
     st.dataframe(summary, use_container_width=True)
+    st.caption(
+        "这是本页最关键的一张表：簇 0 里 92.6% 是恶性，簇 1 里只有 9.7% 是恶性。"
+        "K-means 全程没看答案，光靠细胞核「长得像不像」就把良恶性基本分开了。"
+        "「平均中心距离」指该堆样本平均离中心多远，越小表示抱得越紧。"
+    )
 
     st.markdown("**距离簇中心较远的异常候选**")
-    st.caption("中心距离较大只表示样本在特征空间中较偏离，不等于医学异常或诊断结论。")
+    st.caption(
+        "列出离自己那堆中心最远的 10 个样本，即「长得跟大家不太像」的样本；"
+        "这只是特征空间上的偏离，不等于医学异常或诊断结论。"
+        "例如 152 号样本距离最远（18.5），真实答案却是良性，说明它的细胞核形态长得像恶性。"
+    )
     display_columns = ["sample_index", "cluster", "center_distance", TARGET_COLUMN]
     outliers = result.outliers[display_columns].copy()
     outliers[TARGET_COLUMN] = outliers[TARGET_COLUMN].map(LABEL_NAMES)
@@ -237,8 +280,15 @@ def build_metric_bar_chart(metrics: pd.DataFrame) -> alt.Chart:
         alt.Chart(long)
         .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
         .encode(
-            x=alt.X("指标:N", sort=order, title=None),
-            y=alt.Y("得分:Q", scale=alt.Scale(domain=[0, 1.12]), title="得分"),
+            x=alt.X(
+                "指标:N",
+                sort=order,
+                title=None,
+                axis=alt.Axis(labelAngle=0, labelFontSize=12),
+            ),
+            # 各指标都在 0.92 以上，从 0 起画会让柱子几乎一样高；
+            # 纵轴改从 0.92 起放大差距，便于看清两模型谁高谁低。
+            y=alt.Y("得分:Q", scale=alt.Scale(domain=[0.92, 1.005]), title="得分"),
             xOffset="模型:N",
             color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
             tooltip=[
@@ -248,12 +298,14 @@ def build_metric_bar_chart(metrics: pd.DataFrame) -> alt.Chart:
             ],
         )
     )
-    # 柱顶标注具体数值，留出 0~1.12 的空间避免文字被裁切。
+    # 柱顶标注具体数值。
     value_labels = bars.mark_text(
         align="center", dy=-6, fontSize=10, fontWeight="bold"
     ).encode(text=alt.Text("得分:Q", format=".3f"))
     return (bars + value_labels).properties(
-        title="六项指标逐项对比", width="container", height=360
+        title="六项指标逐项对比（纵轴从 0.92 起，放大差距）",
+        width="container",
+        height=360,
     )
 
 
@@ -311,6 +363,7 @@ def show_evaluation_tab() -> None:
         st.info("尚未找到逐样本预测数据，请重新运行 `python -m src.train`。")
 
     st.markdown("#### 六项指标逐项对比")
+    st.caption("各指标得分都在 0.92 以上，纵轴从 0.92 起放大了差距，柱高差异被视觉放大，具体数值请看柱顶标签。")
     st.altair_chart(build_metric_bar_chart(metrics), use_container_width=True)
 
     st.markdown("#### 指标明细表")
