@@ -1,6 +1,9 @@
-"""两阶段串联训练：先生成 K-means 聚类特征，再训练逻辑回归和随机森林。
+"""训练脚本：同时产出「K-means 串联方案」与「不使用 K-means 的基线方案」。
 
-保存分类器、聚类器及其标准化器，供 predict.py 复现同样的特征构造流程。
+- 串联方案：先生成 K-means 聚类特征，再训练逻辑回归和随机森林，并保存分类器与
+  聚类器供 predict.py 复现同样的特征构造流程。
+- 基线方案：仅用 30 个原始特征训练同样的两个分类器，只保存评估指标与逐样本预测，
+  供网页的基线对比页展示。两种方案共用同一份数据划分，保证对比公平。
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ from sklearn.preprocessing import StandardScaler
 
 from .clustering import attach_cluster_feature, fit_cluster_feature
 from .config import (
+    BASELINE_METRICS_PATH,
+    BASELINE_PREDICTIONS_PATH,
     CLUSTER_FILE,
     CLUSTER_FEATURE,
     CLUSTER_SCALER_FILE,
@@ -56,13 +61,16 @@ def build_models(random_state: int = RANDOM_STATE) -> dict[str, object]:
     }
 
 
-def train_models(frame):
+def train_models(frame, split=None):
     """两阶段训练：先拟合聚类器生成第 31 个特征，再训练两个分类器。
 
     K-means 只在训练集上 fit；测试集只用 transform 贴簇号，避免数据泄漏。
+    ``split`` 可传入与外部方案共用的数据划分，保证两种实验对比公平。
     """
 
-    X_train, X_test, y_train, y_test = split_dataset(frame)
+    if split is None:
+        split = split_dataset(frame)
+    X_train, X_test, y_train, y_test = split
 
     cluster_scaler, cluster_model = fit_cluster_feature(X_train)
     X_train = attach_cluster_feature(X_train, cluster_scaler, cluster_model)
@@ -73,6 +81,23 @@ def train_models(frame):
         model.fit(X_train, y_train)
     metrics = evaluate_models(models, X_test, y_test)
     return models, metrics, cluster_scaler, cluster_model, X_test, y_test
+
+
+def train_baseline_models(frame, split=None):
+    """基线训练：不使用 K-means，仅用 30 个原始特征训练两个分类器。
+
+    与串联方案共用同一份划分和同一组模型参数，唯一变量是是否加入聚类特征。
+    """
+
+    if split is None:
+        split = split_dataset(frame)
+    X_train, X_test, y_train, y_test = split
+
+    models = build_models()
+    for model in models.values():
+        model.fit(X_train, y_train)
+    metrics = evaluate_models(models, X_test, y_test)
+    return models, metrics, X_test, y_test
 
 
 def save_models(
@@ -102,7 +127,12 @@ def save_models(
 
 def main() -> None:
     frame = load_dataset()
-    models, metrics, cluster_scaler, cluster_model, X_test, y_test = train_models(frame)
+    split = split_dataset(frame)
+
+    # 方案一：K-means 聚类特征 + 原始特征（正式预测使用的模型）。
+    models, metrics, cluster_scaler, cluster_model, X_test, y_test = train_models(
+        frame, split
+    )
     columns = [*feature_columns(frame), CLUSTER_FEATURE]
     save_models(models, columns, cluster_scaler, cluster_model)
     metrics.to_csv(METRICS_PATH, encoding="utf-8-sig")
@@ -110,11 +140,23 @@ def main() -> None:
         PREDICTIONS_PATH, encoding="utf-8-sig", index=False
     )
 
+    # 方案二：不使用 K-means 的基线，仅保存指标与预测明细用于网页对比。
+    baseline_models, baseline_metrics, baseline_X_test, baseline_y_test = (
+        train_baseline_models(frame, split)
+    )
+    baseline_metrics.to_csv(BASELINE_METRICS_PATH, encoding="utf-8-sig")
+    prediction_table(baseline_models, baseline_X_test, baseline_y_test).to_csv(
+        BASELINE_PREDICTIONS_PATH, encoding="utf-8-sig", index=False
+    )
+
     print("模型训练完成")
     print(f"分类特征数: {len(columns)}（30 原始特征 + 1 聚类特征 {CLUSTER_FEATURE}）")
+    print("[串联方案] 含 K-means 聚类特征")
     print(metrics.round(4).to_string())
-    print(f"模型文件已保存到: {MODELS_DIR}")
-    print(f"测试集预测明细已保存到: {PREDICTIONS_PATH}")
+    print("[基线方案] 不使用 K-means，仅 30 个原始特征")
+    print(baseline_metrics.round(4).to_string())
+    print(f"模型文件与评估结果已保存到: {MODELS_DIR}")
+    print(f"测试集预测明细已保存到: {PREDICTIONS_PATH} / {BASELINE_PREDICTIONS_PATH}")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,9 @@ N_CLUSTERS = 2
 METRICS_PATH = MODELS_DIR / "metrics.csv"
 # 测试集逐样本的真实标签与两模型预测概率，供 ROC 曲线等图表使用。
 PREDICTIONS_PATH = MODELS_DIR / "predictions.csv"
+# 不使用 K-means 的基线实验：仅用 30 个原始特征，与串联方案在同一划分下对比。
+BASELINE_METRICS_PATH = MODELS_DIR / "baseline_metrics.csv"
+BASELINE_PREDICTIONS_PATH = MODELS_DIR / "baseline_predictions.csv"
 METADATA_PATH = MODELS_DIR / "metadata.json"
 
 LABEL_NAMES = {

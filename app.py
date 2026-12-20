@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+import math
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 from sklearn.metrics import roc_curve
 
-from src.clustering import run_kmeans_exploration
 from src.config import (
+    BASELINE_METRICS_PATH,
+    BASELINE_PREDICTIONS_PATH,
     DATA_PATH,
-    LABEL_NAMES,
     METRICS_PATH,
     PREDICTIONS_PATH,
-    TARGET_COLUMN,
 )
 from src.data import feature_columns, load_dataset
 from src.predict import predict_dataframe
@@ -47,93 +48,6 @@ st.set_page_config(
 @st.cache_data
 def get_dataset() -> pd.DataFrame:
     return load_dataset()
-
-
-@st.cache_resource
-def get_clustering_result(frame: pd.DataFrame):
-    return run_kmeans_exploration(frame)
-
-
-def build_silhouette_chart(silhouette_by_k: dict[int, float]) -> alt.Chart:
-    """k 值探索柱状图；横轴为离散的 k，标签强制横排。"""
-
-    frame = pd.DataFrame(
-        {
-            "k": [str(k) for k in silhouette_by_k],
-            "轮廓系数": list(silhouette_by_k.values()),
-        }
-    )
-    order = [str(k) for k in silhouette_by_k]
-    return (
-        alt.Chart(frame)
-        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-        .encode(
-            x=alt.X(
-                "k:N",
-                sort=order,
-                title="聚类数 k",
-                axis=alt.Axis(labelAngle=0, labelFontSize=12),
-            ),
-            y=alt.Y("轮廓系数:Q", title="轮廓系数"),
-            tooltip=[
-                alt.Tooltip("k:N", title="聚类数 k"),
-                alt.Tooltip("轮廓系数:Q", format=".3f"),
-            ],
-        )
-        .properties(height=240)
-    )
-
-
-def show_clustering_tab(frame: pd.DataFrame) -> None:
-    st.subheader("K-means 无监督探索")
-    st.caption(
-        "一句话读懂本页：K-means 不看诊断答案，只按细胞核特征的相似度自动分组；"
-        "分完后再把答案拿出来核对，看这些分组和良恶性对不对得上。"
-        "本页是数据探索展示；真正进入分类模型的第 31 个聚类特征，"
-        "由训练阶段仅在训练集上拟合的 K-means 生成。"
-    )
-
-    result = get_clustering_result(frame)
-    best_k, best_score = max(result.silhouette_by_k.items(), key=lambda item: item[1])
-    metric_a, metric_b, metric_c = st.columns(3)
-    metric_a.metric("主聚类簇数", "2")
-    metric_b.metric("最佳轮廓系数对应 k", str(best_k))
-    metric_c.metric("对应轮廓系数", f"{best_score:.3f}")
-    st.caption(
-        f"这三个数字的意思：程序最终把样本分成 2 堆；"
-        f"它试过分成 2~6 堆，其中分 {best_k} 堆时得分最高（{best_score:.3f}），所以主分析采用 2 堆。"
-    )
-
-    st.markdown("**k 值探索 —— 分成几堆最合适**")
-    st.altair_chart(build_silhouette_chart(result.silhouette_by_k), use_container_width=True)
-    st.caption(
-        "横轴是「分成几堆」，纵轴是评分（轮廓系数）。柱子越高，说明这种分法越合理："
-        "同一堆内部越紧密、不同堆之间越分明。这里 k=2 明显最高，且分得越多越乱。"
-    )
-
-    st.markdown("**两个聚类簇的标签构成 —— 算法分的堆 vs 真实答案**")
-    summary = result.cluster_summary.copy()
-    summary["malignant_rate"] = summary["malignant_rate"].map(lambda value: f"{value:.1%}")
-    summary["mean_center_distance"] = summary["mean_center_distance"].map(
-        lambda value: f"{value:.2f}"
-    )
-    st.dataframe(summary, use_container_width=True)
-    st.caption(
-        "这是本页最关键的一张表：簇 0 里 92.6% 是恶性，簇 1 里只有 9.7% 是恶性。"
-        "K-means 全程没看答案，光靠细胞核「长得像不像」就把良恶性基本分开了。"
-        "「平均中心距离」指该堆样本平均离中心多远，越小表示抱得越紧。"
-    )
-
-    st.markdown("**距离簇中心较远的异常候选**")
-    st.caption(
-        "列出离自己那堆中心最远的 10 个样本，即「长得跟大家不太像」的样本；"
-        "这只是特征空间上的偏离，不等于医学异常或诊断结论。"
-        "例如 152 号样本距离最远（18.5），真实答案却是良性，说明它的细胞核形态长得像恶性。"
-    )
-    display_columns = ["sample_index", "cluster", "center_distance", TARGET_COLUMN]
-    outliers = result.outliers[display_columns].copy()
-    outliers[TARGET_COLUMN] = outliers[TARGET_COLUMN].map(LABEL_NAMES)
-    st.dataframe(outliers, use_container_width=True)
 
 
 def show_prediction_tab(frame: pd.DataFrame) -> None:
@@ -263,21 +177,36 @@ def build_roc_chart(predictions: pd.DataFrame, metrics: pd.DataFrame) -> alt.Lay
     )
 
 
-def build_metric_dot_chart(metrics: pd.DataFrame) -> alt.LayerChart:
-    """六项指标分组点图：纵轴从 0.92 起放大差距，点不受基线限制故不会消失。"""
+def _metric_y_min(long: pd.DataFrame) -> float:
+    """按当前数据最低分确定纵轴起点：留出一点余量，同时放大模型间差距。"""
 
-    plot_metrics = list(METRIC_LABELS)
+    return max(0.0, math.floor((long["得分"].min() - 0.01) * 100) / 100)
+
+
+def build_metric_dot_chart(
+    metrics: pd.DataFrame,
+    metric_keys: list[str] | None = None,
+    show_y_title: bool = True,
+) -> alt.LayerChart:
+    """指标分组点图：纵轴略低于当前最低分，放大差距且不会裁掉数据点。
+
+    metric_keys 缺省为全部六项；show_y_title 控制是否显示纵轴「得分」标题。
+    """
+
+    if metric_keys is None:
+        metric_keys = list(METRIC_LABELS)
     long = (
         metrics.reset_index()
-        .melt(id_vars="model", value_vars=plot_metrics, var_name="指标", value_name="得分")
+        .melt(id_vars="model", value_vars=metric_keys, var_name="指标", value_name="得分")
         .assign(
             指标=lambda frame: frame["指标"].map(METRIC_LABELS),
             模型=lambda frame: frame["model"].map(MODEL_LABELS),
         )
     )
-    order = list(METRIC_LABELS.values())
+    order = [METRIC_LABELS[key] for key in metric_keys]
+    y_min = _metric_y_min(long)
     # 用点代替柱状图：柱状图必须从 0 起画，抬高纵轴起点会把柱身裁掉、只剩数值标签；
-    # 点图不受基线约束，纵轴可安全从 0.92 起放大差距。
+    # 点图不受基线约束，纵轴可安全抬高以放大差距。
     base = alt.Chart(long).encode(
         x=alt.X(
             "指标:N",
@@ -285,7 +214,11 @@ def build_metric_dot_chart(metrics: pd.DataFrame) -> alt.LayerChart:
             title=None,
             axis=alt.Axis(labelAngle=0, labelFontSize=12),
         ),
-        y=alt.Y("得分:Q", scale=alt.Scale(domain=[0.92, 1.005]), title="得分"),
+        y=alt.Y(
+            "得分:Q",
+            scale=alt.Scale(domain=[y_min, 1.005]),
+            title="得分" if show_y_title else None,
+        ),
         xOffset="模型:N",
         color=alt.Color("模型:N", scale=_color_scale(), title="模型"),
     )
@@ -300,8 +233,9 @@ def build_metric_dot_chart(metrics: pd.DataFrame) -> alt.LayerChart:
     value_labels = base.mark_text(
         align="center", dy=-12, fontSize=11, fontWeight="bold"
     ).encode(text=alt.Text("得分:Q", format=".3f"))
+    count_text = {5: "五", 6: "六"}.get(len(metric_keys), str(len(metric_keys)))
     return (points + value_labels).properties(
-        title="六项指标逐项对比（纵轴从 0.92 起，放大差距）",
+        title=f"{count_text}项指标逐项对比（纵轴从 {y_min:.2f} 起，放大差距）",
         width="container",
         height=360,
     )
@@ -331,7 +265,7 @@ def build_confusion_chart(row: pd.Series, title: str) -> alt.LayerChart:
         ),
         y=alt.Y(
             "真实:N",
-            sort=["恶性", "良性"],
+            sort=["良性", "恶性"],
             title="真实类别",
             axis=alt.Axis(
                 labelAngle=0,
@@ -361,8 +295,65 @@ def build_confusion_chart(row: pd.Series, title: str) -> alt.LayerChart:
     return (heat + labels).properties(title=title, width=260, height=220)
 
 
+def show_baseline_tab() -> None:
+    st.subheader("基线模型对比（不使用 K-means）")
+    st.caption(
+        "本页两个模型只用原始 30 个特征，完全不经过 K-means；"
+        "数据划分（8:2 分层，random_state=42）和模型参数与「K-means 模型对比」页一致，"
+        "唯一区别是少了一列聚类特征。"
+    )
+    if not BASELINE_METRICS_PATH.exists():
+        st.info("尚未找到基线评估结果，请先运行 `python -m src.train`。")
+        return
+
+    metrics = pd.read_csv(BASELINE_METRICS_PATH, index_col="model")
+
+    st.markdown("#### ★ 两模型 ROC 曲线对比（核心）")
+    st.caption("两个模型画在同一张图里：曲线越靠左上角越好，阴影面积即 AUC。")
+    if BASELINE_PREDICTIONS_PATH.exists():
+        predictions = pd.read_csv(BASELINE_PREDICTIONS_PATH)
+        st.altair_chart(
+            build_roc_chart(predictions, metrics), use_container_width=True
+        )
+    else:
+        st.info("尚未找到基线逐样本预测数据，请重新运行 `python -m src.train`。")
+
+    baseline_keys = [key for key in METRIC_LABELS if key != "specificity"]
+    lowest = metrics[baseline_keys].min().min()
+    st.markdown("#### 五项指标逐项对比")
+    st.caption(
+        f"各指标最低为 {lowest:.4f}，纵轴从略低于最低分处起放大差距；"
+        "每个点代表一个模型的得分，点旁标注具体数值。"
+    )
+    st.altair_chart(
+        build_metric_dot_chart(metrics, metric_keys=baseline_keys, show_y_title=False),
+        use_container_width=True,
+    )
+
+    st.markdown("#### 混淆矩阵")
+    st.caption("关注左下角漏诊（真实恶性却预测良性）与右上角误诊（真实良性却预测恶性）。")
+    if all(name in metrics.index for name in MODEL_LABELS):
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.altair_chart(
+                build_confusion_chart(
+                    metrics.loc["logistic_regression"], "逻辑回归（基线）"
+                ),
+                use_container_width=True,
+            )
+        with col_b:
+            st.altair_chart(
+                build_confusion_chart(metrics.loc["random_forest"], "随机森林（基线）"),
+                use_container_width=True,
+            )
+
+
 def show_evaluation_tab() -> None:
-    st.subheader("分类模型评估")
+    st.subheader("使用 K-means 后的模型对比")
+    st.caption(
+        "本页两个模型使用 30 个原始特征 + K-means 聚类特征共 31 列训练，"
+        "与「基线模型对比」页（仅 30 个原始特征）对照查看。"
+    )
     if not METRICS_PATH.exists():
         st.info("尚未找到评估结果，请先运行 `python -m src.train`。")
         return
@@ -379,16 +370,20 @@ def show_evaluation_tab() -> None:
     else:
         st.info("尚未找到逐样本预测数据，请重新运行 `python -m src.train`。")
 
-    st.markdown("#### 六项指标逐项对比")
-    st.caption("各指标得分都在 0.92 以上，纵轴从 0.92 起放大差距；每个点代表一个模型的得分，两模型横向错开排列，具体数值见点旁标签。")
-    st.altair_chart(build_metric_dot_chart(metrics), use_container_width=True)
-
-    st.markdown("#### 指标明细表")
-    st.dataframe(metrics.style.format(precision=3), use_container_width=True)
-    st.caption("recall 表示恶性样本召回率，specificity 表示良性样本特异度。")
+    kmeans_keys = [key for key in METRIC_LABELS if key != "specificity"]
+    lowest = metrics[kmeans_keys].min().min()
+    st.markdown("#### 五项指标逐项对比")
+    st.caption(
+        f"各指标最低为 {lowest:.4f}，纵轴从略低于最低分处起放大差距；"
+        "每个点代表一个模型的得分，点旁标注具体数值。"
+    )
+    st.altair_chart(
+        build_metric_dot_chart(metrics, metric_keys=kmeans_keys, show_y_title=False),
+        use_container_width=True,
+    )
 
     st.markdown("#### 混淆矩阵")
-    st.caption("关注右下角漏诊（真实恶性却预测良性）与右上角误诊（真实良性却预测恶性）。")
+    st.caption("关注左下角漏诊（真实恶性却预测良性）与右上角误诊（真实良性却预测恶性）。")
     if all(name in metrics.index for name in MODEL_LABELS):
         col_a, col_b = st.columns(2)
         with col_a:
@@ -406,8 +401,8 @@ def show_evaluation_tab() -> None:
 def main() -> None:
     st.title("乳腺肿瘤预测系统")
     st.write(
-        "两阶段管线：先用 K-means 生成聚类特征，再把它和原始特征一起送入"
-        "逻辑回归与随机森林做良恶性分类。"
+        "用逻辑回归与随机森林做乳腺肿瘤良恶性分类，并对比两种特征方案："
+        "「基线模型对比」页仅用 30 个原始特征，「K-means 模型对比」页额外加入聚类特征。"
     )
 
     if not DATA_PATH.exists():
@@ -415,13 +410,13 @@ def main() -> None:
         return
 
     frame = get_dataset()
-    tabs = st.tabs(["聚类探索", "肿瘤预测", "模型评估"])
+    tabs = st.tabs(["基线模型对比", "K-means 模型对比", "肿瘤预测"])
     with tabs[0]:
-        show_clustering_tab(frame)
+        show_baseline_tab()
     with tabs[1]:
-        show_prediction_tab(frame)
-    with tabs[2]:
         show_evaluation_tab()
+    with tabs[2]:
+        show_prediction_tab(frame)
 
 
 if __name__ == "__main__":
